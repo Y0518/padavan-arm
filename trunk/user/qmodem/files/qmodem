@@ -290,12 +290,29 @@ cmd_netinfo() {
 	return 0
 }
 
+# cdc_ether-style modem (no /dev/cdc-wdm): the modem dials by itself and the
+# host only needs to bring the netdev up + DHCP.  Returns the ifname, if any,
+# that already carries an IPv4 address.
+cdc_data_if() {
+	for d in $DATA_IFS; do
+		[ -d "/sys/class/net/$d" ] || continue
+		a=$(ip -4 addr show dev "$d" 2>/dev/null | sed -n 's/.*inet \([0-9.]*\)\/.*/\1/p' | head -n 1)
+		[ -n "$a" ] && [ "$a" != "0.0.0.0" ] && { echo "$d"; return 0; }
+	done
+	return 1
+}
+
 dial_state() {
 	if [ -f "$CM_PID" ] && kill -0 "$(cat "$CM_PID" 2>/dev/null)" 2>/dev/null; then
 		echo up
-	else
-		echo down
+		return 0
 	fi
+	# cdc_ether: no CM process, data link already up with an IP -> up
+	if cdc_data_if >/dev/null 2>&1; then
+		echo up
+		return 0
+	fi
+	echo down
 }
 
 cmd_dial() {
@@ -304,8 +321,26 @@ cmd_dial() {
 	mkdir -p "$RUN"
 	at_port >/dev/null || { echo "no modem AT port found"; return 1; }
 	if [ "$(dial_state)" = "up" ]; then
-		echo "quectel-CM already running (pid $(cat "$CM_PID"))"
+		echo "already up (CM pid $(cat "$CM_PID" 2>/dev/null), or cdc_ether link has an IP)"
 		return 0
+	fi
+	if [ ! -e /dev/cdc-wdm0 ] && [ ! -e /dev/cdc-wdm1 ]; then
+		# cdc_ether path (FM160-CN etc.): no QMI device, the modem dials itself
+		ether_if=""
+		for d in $DATA_IFS; do
+			[ -d "/sys/class/net/$d" ] && { ether_if="$d"; break; }
+		done
+		if [ -n "$ether_if" ]; then
+			echo "no cdc-wdm device -> cdc_ether path on $ether_if (apn=$apn already on the modem)"
+			ip link set "$ether_if" up 2>/dev/null
+			if command -v udhcpc >/dev/null 2>&1; then
+				( udhcpc -i "$ether_if" -b -q -t 5 -T 2 > "$CM_LOG" 2>&1 & echo $! > "$CM_PID" )
+				echo "started udhcpc on $ether_if (pid $(cat "$CM_PID" 2>/dev/null))"
+				return 0
+			fi
+		fi
+		echo "no usable data interface for cdc_ether path"
+		return 1
 	fi
 	echo "starting quectel-CM (apn=$apn) ..."
 	"$CM_BIN" -s "$apn" > "$CM_LOG" 2>&1 &
@@ -315,13 +350,19 @@ cmd_dial() {
 }
 
 cmd_stop() {
+	did=0
 	if [ -f "$CM_PID" ]; then
 		kill "$(cat "$CM_PID")" 2>/dev/null
 		rm -f "$CM_PID"
-		echo "stopped"
-	else
-		echo "not running"
+		did=1
 	fi
+	# cdc_ether: kill any udhcpc we started
+	if command -v udhcpc >/dev/null 2>&1; then
+		for p in $(ps w 2>/dev/null | grep '[u]dhcpc -i' | awk '{print $1}'); do
+			kill "$p" 2>/dev/null && did=1
+		done
+	fi
+	if [ "$did" = "1" ]; then echo "stopped"; else echo "not running"; fi
 	return 0
 }
 
