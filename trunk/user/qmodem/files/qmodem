@@ -187,7 +187,9 @@ cmd_netinfo() {
 	# --- identity -----------------------------------------------------------
 	# AT+CGMM gives the bare model; fall back to ATI (2nd non-empty line is the
 	# model on most modems, the 1st is the vendor).
-	model=$(at_val "$port" "AT+CGMM" 's/^\([^+].*\)$/\1/p')
+	# skip the command echo line ("AT+CGMM" itself) -- it has no leading '+' and
+	# used to win the sed match, yielding model=AT+CGMM
+	model=$(at_send "$port" "AT+CGMM" | tr -d '\r' | grep -v '^AT' | grep -v '^$' | head -n 1)
 	[ -n "$model" ] || model=$(at_send "$port" "ATI" | tr -d '\r' | grep -v '^$' | sed -n '2p')
 	kv model "$model"
 
@@ -206,9 +208,31 @@ cmd_netinfo() {
 		kv signal_dbm "$((-113 + 2 * csq))"
 		kv signal_pct "$(((csq * 100 + 15) / 31))"
 	else
+		# win: FM160-CN on NR5G answers AT+CSQ with 99,99.  AT+CESQ still carries
+		# the NR block: +CESQ: <rxlev>,<ber>,<rscp>,<ecno>,<rsrq>,<rsrp>,<ss-rsrq>,<ss-rsrp>,<ss-sinr>
+		# with ss-rsrp = field 8 (1..97 -> -156..-44 dBm in 1 dB steps is not
+		# standard; Fibocom uses 0..127 where value = -156 + n, 255 = unknown).
 		kv csq ""
 		kv signal_dbm ""
 		kv signal_pct ""
+		cesq=$(at_line "$port" "AT+CESQ" '^+CESQ:')
+		if [ -n "$cesq" ]; then
+			nr_rsrp=$(printf '%s' "$cesq" | tr -d '\r' | sed -n 's/^+CESQ: *\([0-9-]*\),.*/\1/p')
+			# fields separated by commas; ss-rsrp is the 8th value (1-based)
+			nr_rsrp=$(printf '%s' "$cesq" | tr -d '\r' | cut -d, -f8 | tr -d ' ')
+			case "$nr_rsrp" in
+				''|*[!0-9]*) nr_rsrp="" ;;
+			esac
+			if [ -n "$nr_rsrp" ] && [ "$nr_rsrp" -ge 1 ] && [ "$nr_rsrp" -le 127 ]; then
+				dbm=$(( -156 + nr_rsrp ))
+				[ "$dbm" -lt -140 ] && dbm=-140
+				pct=$(( (dbm + 140) * 100 / 80 ))
+				[ "$pct" -lt 0 ] && pct=0
+				[ "$pct" -gt 100 ] && pct=100
+				kv signal_dbm "$dbm"
+				kv signal_pct "$pct"
+			fi
+		fi
 	fi
 
 	# --- operator / mode ----------------------------------------------------
@@ -314,7 +338,9 @@ cmd_monitor() {
 		if command -v start-stop-daemon >/dev/null 2>&1; then
 			start-stop-daemon -S -b -m -p "$MON_PID" -x /usr/sbin/qmodem -- monitor loop
 		else
-			( while :; do cmd_netinfo > /dev/null 2>&1; sleep "$(poll_interval)"; done ) >/dev/null 2>&1 &
+			# win: no start-stop-daemon -> must still *write* status.kv, i.e. run the
+			# "monitor loop" action (not a netinfo loop that throws the output away)
+			( while :; do cmd_netinfo > "$KV.tmp" 2>/dev/null && mv -f "$KV.tmp" "$KV"; sleep "$(poll_interval)"; done ) >/dev/null 2>&1 &
 			echo $! > "$MON_PID"
 		fi
 		sleep 1
