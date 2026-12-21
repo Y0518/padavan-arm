@@ -82,6 +82,8 @@ static const struct ifname_desc_t {
 	{ IFNAME_RAS,        IFDESC_WWAN,      1, 0, 1, 3 },
 	{ IFNAME_USBNET1,    IFDESC_WWAN,      1, 0, 1, 3 },
 	{ IFNAME_USBNET2,    IFDESC_WWAN,      1, 0, 1, 3 },
+	/* zx-usb0: cdc_ether netdev interface (dynamic name usb%d) */
+	{ "usb0",            IFDESC_WWAN,      1, 0, 1, 3 },
 #endif
 	{ IFNAME_CLIENT_PPP, IFDESC_VPNC,      1, 0, 1, 0 },
 	{ IFNAME_CLIENT_TAP, IFDESC_VPNC,      1, 0, 1, 0 },
@@ -119,6 +121,9 @@ int is_usbnet_interface(const char *ifname)
 	if(!strncmp(ifname, "weth", 4))
 		return 1;
 	if(!strncmp(ifname, "wwan", 4))
+		return 1;
+	/* zx-usb0: cdc_ether devices are named usb%d (FM160-CN etc.) */
+	if(!strncmp(ifname, "usb", 3) && ifname[3] >= '0' && ifname[3] <= '9')
 		return 1;
 	return 0;
 }

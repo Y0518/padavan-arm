@@ -309,6 +309,13 @@ get_modem_ndis_ifname(char ndis_ifname[16], int *devnum_out)
 		if (valid_node >= 0) {
 			sprintf(ndis_ifname, "weth%d", valid_node);
 			return 1;
+		} else {
+			/* zx-usb0: cdc_ether devices are named usb%d */
+			valid_node = find_modem_node("usb", 0, 0, -1, devnum_out);
+			if (valid_node >= 0) {
+				sprintf(ndis_ifname, "usb%d", valid_node);
+				return 1;
+			}
 		}
 	}
 
@@ -753,6 +760,10 @@ launch_wan_usbnet(int unit)
 			sleep(1);
 		
 		start_udhcpc_wan(ndis_ifname, unit, 0);
+
+		/* zx-usb0: start the qmodem WebUI status collector (no-op if absent or
+		 * already running); keeps the QModem page populated without a refresh */
+		doSystem("qmodem monitor start >/dev/null 2>&1");
 		
 		return 0;
 	}

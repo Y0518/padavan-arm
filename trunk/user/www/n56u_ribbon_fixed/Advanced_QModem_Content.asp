@@ -21,7 +21,7 @@ var $j = jQuery.noConflict();
 
 function initial(){
 	show_banner(1);
-	show_menu(5, 14, 1);
+	show_menu(5, 15, 1);
 	show_footer();
 	refresh_netinfo();
 	qm_schedule();
