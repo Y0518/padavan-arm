@@ -847,6 +847,7 @@ char *get_ifaddr6(const char *ifname, int linklocal, char *p_addr6s)
 #if defined (HAVE_GETIFADDRS)
 {
 	char *ret = NULL;
+	char addr6str[INET6_ADDRSTRLEN];
 	int prefix;
 	struct ifaddrs *ifap, *ife;
 	const struct sockaddr_in6 *addr6;
@@ -865,10 +866,12 @@ char *get_ifaddr6(const char *ifname, int linklocal, char *p_addr6s)
 			addr6 = (const struct sockaddr_in6 *)ife->ifa_addr;
 			if (IN6_IS_ADDR_LINKLOCAL(&addr6->sin6_addr) ^ linklocal)
 				continue;
-			if (inet_ntop(ife->ifa_addr->sa_family, &addr6->sin6_addr, p_addr6s, INET6_ADDRSTRLEN) != NULL) {
+			if (inet_ntop(ife->ifa_addr->sa_family, &addr6->sin6_addr, addr6str, sizeof(addr6str)) != NULL) {
 				prefix = get_prefix6_len((struct sockaddr_in6 *)ife->ifa_netmask);
 				if (prefix > 0 && prefix < 128)
-					sprintf(p_addr6s, "%s/%d", p_addr6s, prefix);
+					sprintf(p_addr6s, "%s/%d", addr6str, prefix);
+				else
+					strcpy(p_addr6s, addr6str);
 				ret = p_addr6s;
 				break;
 			}
@@ -883,6 +886,7 @@ char *get_ifaddr6(const char *ifname, int linklocal, char *p_addr6s)
 	FILE *fp;
 	char *ret = NULL;
 	char addr6s[INET6_ADDRSTRLEN], addr6p[8][8], devname[32];
+	char addr6str[INET6_ADDRSTRLEN];
 	int if_idx, plen, scope, scope_need, dad_status;
 	struct in6_addr addr6;
 
@@ -905,9 +909,11 @@ char *get_ifaddr6(const char *ifname, int linklocal, char *p_addr6s)
 			addr6p[0], addr6p[1], addr6p[2], addr6p[3],
 			addr6p[4], addr6p[5], addr6p[6], addr6p[7]);
 		if (inet_pton(AF_INET6, addr6s, &addr6) > 0 &&
-		    inet_ntop(AF_INET6, &addr6, p_addr6s, INET6_ADDRSTRLEN) != NULL) {
+		    inet_ntop(AF_INET6, &addr6, addr6str, sizeof(addr6str)) != NULL) {
 			if (plen > 0 && plen < 128)
-				sprintf(p_addr6s, "%s/%d", p_addr6s, plen);
+				sprintf(p_addr6s, "%s/%d", addr6str, plen);
+			else
+				strcpy(p_addr6s, addr6str);
 			ret = p_addr6s;
 			break;
 		}
@@ -917,5 +923,4 @@ char *get_ifaddr6(const char *ifname, int linklocal, char *p_addr6s)
 }
 #endif
 #endif
-
 

@@ -25,8 +25,24 @@ FW_UPGRADE_REBOOT="1"
 # Configuration
 BOARD_NAME="$1"
 SYSUPGRADE_HEADER="sysupgrade-${BOARD_NAME}"
-KERNEL_PART_DEFAULT="/dev/mmcblk0p5"  # eMMC Part 5: kernel
-ROOTFS_PART_DEFAULT="/dev/mmcblk0p6"  # eMMC Part 6: rootfs
+# eMMC: 按 GPT 分区名（PARTNAME）解析，别写死编号 ——
+# 各厂 eMMC 的 GPT 编号并不一致（RAX3000M: kernel=p5 rootfs=p6；
+# AP3000M: kernel=p4 rootfs=p5，且没有 config 分区）。写死编号会把 FIT
+# 写进 rootfs 分区、把 rootfs 写进不存在的分区。找不到才退回默认值。
+find_mmc_part_by_name() {
+	local want="$1" u
+	for u in /sys/class/block/mmcblk0p*/uevent; do
+		[ -e "$u" ] || continue
+		if [ "$(sed -n 's/^PARTNAME=//p' "$u")" = "$want" ]; then
+			echo "/dev/$(basename "$(dirname "$u")")"
+			return 0
+		fi
+	done
+	return 1
+}
+
+KERNEL_PART_DEFAULT="$(find_mmc_part_by_name kernel || echo /dev/mmcblk0p5)"
+ROOTFS_PART_DEFAULT="$(find_mmc_part_by_name rootfs || echo /dev/mmcblk0p6)"
 WORK_DIR="/tmp/sysupgrade_work"
 LOG_FILE="/tmp/sysupgrade.log"
 MIN_FILE_SIZE=$((2 * 1024 * 1024))  # 2 MB minimum
@@ -650,16 +666,15 @@ flash_ubi() {
 
 	# ---- free the spare pair, shrinking rootfs_data if we must ----
 	local KSP="${UBI_KERN_VOL}_b" RSP="${UBI_ROOT_VOL}_b"
-	local need_free=$((need_k + need_r)) got
+	local need_free=$((need_k + need_r))
 
+	# A successful A/B swap leaves the previous kernel/rootfs behind as
+	# kernel_b/rootfs_b with the same sizes as the new pair.  Always remove
+	# both spares by name first: otherwise ubimkvol fails with
+	# "error 17 (File exists)" and the next upgrade cannot start.
 	for v in "$KSP" "$RSP"; do
 		if [ -n "$(ubi_vol_eb "$ubidev" "$v")" ]; then
-			got=$(ubi_vol_eb "$ubidev" "$v")
-			if [ "$v" = "$KSP" ] && [ "$got" -lt "$need_k" ]; then
-				run_ubirmvol "$ubidev" "$v" || return 1
-			elif [ "$v" = "$RSP" ] && [ "$need_r" -gt 0 ] && [ "$got" -lt "$need_r" ]; then
-				run_ubirmvol "$ubidev" "$v" || return 1
-			fi
+			run_ubirmvol "$ubidev" "$v" || return 1
 		fi
 	done
 

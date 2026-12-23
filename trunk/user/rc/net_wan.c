@@ -1367,8 +1367,20 @@ wan_up(char *wan_ifname, int unit, int is_static)
 	}
 
 #if defined (USE_IPV6)
+	{
+		FILE *fp = fopen("/tmp/usb6.log", "a");
+		if (fp) {
+			fprintf(fp, "wan_up: if=%s unit=%d modem_unit_id=%d sit=%d proto=%d\n",
+				wan_ifname, unit, modem_unit_id, is_wan_ipv6_type_sit(), wan_proto);
+			fclose(fp);
+		}
+	}
 	if (is_wan_ipv6_type_sit() == 1)
 		wan6_up(wan_ifname, unit);
+#if defined (USE_USB_SUPPORT)
+	else if (modem_unit_id == 2)
+		usb_modem_ipv6_up(wan_ifname);
+#endif
 #endif
 
 	/* update resolv.conf content */
@@ -1431,13 +1443,17 @@ wan_down(char *wan_ifname, int unit, int is_static)
 	if (!is_static)
 		notify_rc("stop_vpn_client");
 
+	wan_proto = get_wan_proto(unit);
+	modem_unit_id = is_ifunit_modem(wan_ifname, unit);
+
 #if defined (USE_IPV6)
 	if (is_wan_ipv6_type_sit() == 1)
 		wan6_down(wan_ifname, unit);
+#if defined (USE_USB_SUPPORT)
+	else if (modem_unit_id == 2)
+		usb_modem_ipv6_down(wan_ifname);
 #endif
-
-	wan_proto = get_wan_proto(unit);
-	modem_unit_id = is_ifunit_modem(wan_ifname, unit);
+#endif
 
 	/* Stop multicast router (for NDIS or IPoE) */
 	if (ppp_ifindex(wan_ifname) < 0)
@@ -2768,4 +2784,3 @@ int stop_udhcpc_viptv(void)
 	snprintf(pidfile, sizeof(pidfile), "/var/run/udhcpc_viptv.pid");
 	return kill_pidfile(pidfile);
 }
-

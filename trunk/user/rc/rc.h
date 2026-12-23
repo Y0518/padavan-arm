@@ -373,6 +373,9 @@ void start_sit_tunnel(int ipv6_type, char *wan_ifname, char *wan_addr4, char *wa
 void stop_sit_tunnel(void);
 void wan6_up(char *wan_ifname, int unit);
 void wan6_down(char *wan_ifname, int unit);
+/* usb_modem.c */
+void usb_modem_ipv6_up(char *wan_ifname);
+void usb_modem_ipv6_down(char *wan_ifname);
 int dhcp6c_main(int argc, char **argv);
 int start_dhcp6c(char *wan_ifname);
 void stop_dhcp6c(void);
