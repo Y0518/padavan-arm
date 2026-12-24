@@ -769,9 +769,10 @@ usb6_log(const char *fmt, ...)
  *   - keep an NDP proxy on the NDIS interface so the modem can reach the LAN
  *     hosts (they live in the same /64 but behind us)
  *
- * The RA can show up long after the NDIS interface/DHCP comes up, so the
- * foreground helper only applies the prefix if the address is already there;
- * otherwise a detached waiter applies it as soon as the RA arrives.
+ * The RA can show up long after the NDIS interface/DHCP comes up, and the
+ * modem can change the advertised prefix later.  A detached monitor watches
+ * usb0 and keeps the br0 prefix in sync with the currently preferred RA
+ * address until the WAN is brought down.
  */
 static void
 usb6_apply_prefix(char *wan_ifname, const char *addr6s_in)
@@ -807,6 +808,30 @@ usb6_apply_prefix(char *wan_ifname, const char *addr6s_in)
 	snprintf(lan6s + strlen(lan6s), sizeof(lan6s) - strlen(lan6s), "/64");
 	snprintf(prefixnet, sizeof(prefixnet), "%s/64", prefix6s);
 
+	/* Already applied?  Keep renewals and the prefix monitor cheap. */
+	curpre[0] = 0;
+	if (get_ifaddr6(IFNAME_BR, 0, cur6s)
+	    && ipv6_from_string(cur6s, &cur6) >= 0) {
+		ipv6_to_net(&cur6, 64);
+		if (inet_ntop(AF_INET6, &cur6, curpre, sizeof(curpre)) == NULL)
+			curpre[0] = 0;
+	}
+	if (curpre[0] && !strcmp(curpre, prefix6s)) {
+		usb6_log("skip: prefix %s already on br0", prefix6s);
+		return;
+	}
+
+	/* The modem advertised a different prefix: drop the old br0
+	 * lower-metric route before installing the new one. */
+	if (curpre[0]) {
+		char oldnet[INET6_ADDRSTRLEN + 8];
+
+		snprintf(oldnet, sizeof(oldnet), "%s/64", curpre);
+		doSystem("ip -6 route del %s dev %s metric 128 2>/dev/null",
+			oldnet, IFNAME_BR);
+		usb6_log("route: removed old %s via %s metric 128", oldnet, IFNAME_BR);
+	}
+
 	/* Both usb0 (SLAAC) and br0 (extended prefix) can carry the same /64
 	 * with the same kernel metric, and the usb0 route wins.  Drop the usb0
 	 * on-link route so traffic to LAN hosts in this /64 goes to br0. */
@@ -816,19 +841,6 @@ usb6_apply_prefix(char *wan_ifname, const char *addr6s_in)
 	 * kernel put this /64 back on usb0 and steal the LAN hosts' traffic. */
 	doSystem("ip -6 route replace %s dev %s metric 128", prefixnet, IFNAME_BR);
 	usb6_log("route: %s via %s metric 128", prefixnet, IFNAME_BR);
-
-	/* already applied to br0?  then nothing to redo (keeps renewals cheap) */
-	{
-		if (get_ifaddr6(IFNAME_BR, 0, cur6s)
-		    && ipv6_from_string(cur6s, &cur6) >= 0) {
-			ipv6_to_net(&cur6, 64);
-			if (inet_ntop(AF_INET6, &cur6, curpre, sizeof(curpre)) != NULL
-			    && !strcmp(curpre, prefix6s)) {
-				usb6_log("skip: prefix %s already on br0", prefix6s);
-				return;	/* prefix already on br0 */
-			}
-		}
-	}
 
 	usb6_log("applying %s -> LAN %s on br0", prefixnet, lan6s);
 	logmessage(LOGNAME, "USB modem IPv6: SLAAC prefix %s/64 -> LAN %s", prefix6s, lan6s);
@@ -857,9 +869,9 @@ usb6_apply_prefix(char *wan_ifname, const char *addr6s_in)
 }
 
 static int
-usb6_waiter_running(void)
+usb6_monitor_running(void)
 {
-	FILE *fp = fopen("/tmp/usb6_wait.pid", "r");
+	FILE *fp = fopen("/tmp/usb6_mon.pid", "r");
 	int pid = 0, alive = 0;
 
 	if (!fp)
@@ -873,14 +885,54 @@ usb6_waiter_running(void)
 	return alive;
 }
 
+static void
+usb6_monitor_loop(char *wan_ifname)
+{
+	char wan6s[INET6_ADDRSTRLEN], br6s[INET6_ADDRSTRLEN];
+	char wanpre[INET6_ADDRSTRLEN], brpre[INET6_ADDRSTRLEN];
+	struct in6_addr wan6, br6;
+
+	for (;;) {
+		if (get_ipv6_type() == IPV6_DISABLED) {
+			usb6_log("monitor: IPv6 disabled, exit");
+			break;
+		}
+		if (is_lan_addr6_static() == 1) {
+			usb6_log("monitor: LAN IPv6 is static, exit");
+			break;
+		}
+
+		wan6s[0] = 0;
+		brpre[0] = 0;
+		if (get_ifaddr6(wan_ifname, 0, wan6s)
+		    && strchr(wan6s, ':')
+		    && ipv6_from_string(wan6s, &wan6) >= 0) {
+			ipv6_to_net(&wan6, 64);
+			if (inet_ntop(AF_INET6, &wan6, wanpre, sizeof(wanpre)) != NULL) {
+				br6s[0] = 0;
+				if (get_ifaddr6(IFNAME_BR, 0, br6s)
+				    && ipv6_from_string(br6s, &br6) >= 0) {
+					ipv6_to_net(&br6, 64);
+					if (inet_ntop(AF_INET6, &br6, brpre, sizeof(brpre)) == NULL)
+						brpre[0] = 0;
+				}
+				if (strcmp(wanpre, brpre) != 0) {
+					usb6_log("monitor: WAN prefix %s, br0 %s -> apply",
+						wanpre, brpre[0] ? brpre : "none");
+					usb6_apply_prefix(wan_ifname, wan6s);
+				}
+			}
+		}
+		usleep(1000000);
+	}
+}
+
 static int
-usb6_start_waiter(char *wan_ifname)
+usb6_start_monitor(char *wan_ifname)
 {
 	pid_t pid;
-	char addr6s[INET6_ADDRSTRLEN] = {0};
-	int i;
 
-	if (usb6_waiter_running())
+	if (usb6_monitor_running())
 		return 0;
 
 	pid = fork();
@@ -905,32 +957,17 @@ usb6_start_waiter(char *wan_ifname)
 	}
 
 	{
-		FILE *fp = fopen("/tmp/usb6_wait.pid", "w");
+		FILE *fp = fopen("/tmp/usb6_mon.pid", "w");
 		if (fp) {
 			fprintf(fp, "%d\n", (int)getpid());
 			fclose(fp);
 		}
 	}
-	usb6_log("waiter: started pid=%d for %s", (int)getpid(), wan_ifname);
-
-	for (i = 0; i < 1200; i++) {
-		if (get_ipv6_type() == IPV6_DISABLED) {
-			usb6_log("waiter: IPv6 disabled, exit");
-			break;
-		}
-		addr6s[0] = 0;
-		if (get_ifaddr6(wan_ifname, 0, addr6s) && strchr(addr6s, ':')) {
-			usb6_log("waiter: got %s after %d half-seconds", addr6s, i);
-			usb6_apply_prefix(wan_ifname, addr6s);
-			break;
-		}
-		usleep(500000);
-	}
-	if (i == 1200)
-		usb6_log("waiter: timeout waiting for RA address on %s", wan_ifname);
+	usb6_log("monitor: started pid=%d for %s", (int)getpid(), wan_ifname);
+	usb6_monitor_loop(wan_ifname);
 
 	{
-		FILE *fp = fopen("/tmp/usb6_wait.pid", "r");
+		FILE *fp = fopen("/tmp/usb6_mon.pid", "r");
 		int own = 0;
 		if (fp) {
 			if (fscanf(fp, "%d", &own) != 1)
@@ -938,7 +975,7 @@ usb6_start_waiter(char *wan_ifname)
 			fclose(fp);
 		}
 		if (own == (int)getpid())
-			unlink("/tmp/usb6_wait.pid");
+			unlink("/tmp/usb6_mon.pid");
 	}
 	_exit(0);
 }
@@ -955,6 +992,10 @@ usb_modem_ipv6_up(char *wan_ifname)
 		usb6_log("up: IPv6 disabled");
 		return;
 	}
+	if (is_lan_addr6_static() == 1) {
+		usb6_log("up: LAN IPv6 is static, skip extension");
+		return;
+	}
 
 	/* make sure IPv6 is enabled for every interface (init_sysctl sets it off) */
 	control_if_ipv6_all(1);
@@ -963,23 +1004,23 @@ usb_modem_ipv6_up(char *wan_ifname)
 	set_interface_conf_int("ipv6", wan_ifname, "accept_ra_pinfo", 1);
 	set_interface_conf_int("ipv6", wan_ifname, "autoconf", 1);
 	control_if_ipv6_dad(wan_ifname, 1);
-	usb6_log("up: sysctl set, checking RA address on %s", wan_ifname);
+	usb6_log("up: sysctl set on %s", wan_ifname);
 
-	if (usb6_waiter_running()) {
-		usb6_log("up: waiter already running");
+	if (usb6_monitor_running()) {
+		usb6_log("up: monitor already running");
 		return;
 	}
 
+	if (usb6_start_monitor(wan_ifname)) {
+		usb6_log("up: monitor started");
+		return;
+	}
+
+	usb6_log("up: could not start monitor");
 	if (get_ifaddr6(wan_ifname, 0, addr6s) && strchr(addr6s, ':')) {
-		usb6_log("up: got %s immediately", addr6s);
+		usb6_log("up: applying %s synchronously", addr6s);
 		usb6_apply_prefix(wan_ifname, addr6s);
-		return;
 	}
-
-	if (usb6_start_waiter(wan_ifname))
-		usb6_log("up: no RA yet, waiter started");
-	else
-		usb6_log("up: no RA yet, could not start waiter");
 }
 
 void
@@ -994,8 +1035,8 @@ usb_modem_ipv6_down(char *wan_ifname)
 
 	usb6_log("down: if=%s", wan_ifname);
 
-	/* stop the RA waiter and the proxy NDP sync loop */
-	doSystem("[ -f /tmp/usb6_wait.pid ] && { kill $(cat /tmp/usb6_wait.pid) 2>/dev/null; rm -f /tmp/usb6_wait.pid; }");
+	/* stop the RA prefix monitor and the proxy NDP sync loop */
+	doSystem("[ -f /tmp/usb6_mon.pid ] && { kill $(cat /tmp/usb6_mon.pid) 2>/dev/null; rm -f /tmp/usb6_mon.pid; }");
 	doSystem("[ -f /tmp/usb6_proxy.loop ] && { kill $(cat /tmp/usb6_proxy.loop) 2>/dev/null; rm -f /tmp/usb6_proxy.loop; }");
 
 	/* drop the proxy entries we installed on the NDIS interface */

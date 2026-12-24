@@ -39,6 +39,7 @@
 #include <linux/sockios.h>
 #include <linux/if_vlan.h>
 #include <linux/if_bridge.h>
+#include <linux/if_addr.h>
 
 #include "nvram_linux.h"
 #include "netutils.h"
@@ -866,6 +867,10 @@ char *get_ifaddr6(const char *ifname, int linklocal, char *p_addr6s)
 			addr6 = (const struct sockaddr_in6 *)ife->ifa_addr;
 			if (IN6_IS_ADDR_LINKLOCAL(&addr6->sin6_addr) ^ linklocal)
 				continue;
+			/* keep the current prefix ahead of the deprecated one that
+			 * lingers after a Router Advertisement prefix change */
+			if (ife->ifa_flags & IFA_F_DEPRECATED)
+				continue;
 			if (inet_ntop(ife->ifa_addr->sa_family, &addr6->sin6_addr, addr6str, sizeof(addr6str)) != NULL) {
 				prefix = get_prefix6_len((struct sockaddr_in6 *)ife->ifa_netmask);
 				if (prefix > 0 && prefix < 128)
@@ -905,6 +910,8 @@ char *get_ifaddr6(const char *ifname, int linklocal, char *p_addr6s)
 		scope = scope & 0x00f0;
 		if (scope != scope_need)
 			continue;
+		if (dad_status & IFA_F_DEPRECATED)
+			continue;
 		sprintf(addr6s, "%s:%s:%s:%s:%s:%s:%s:%s",
 			addr6p[0], addr6p[1], addr6p[2], addr6p[3],
 			addr6p[4], addr6p[5], addr6p[6], addr6p[7]);
@@ -923,4 +930,3 @@ char *get_ifaddr6(const char *ifname, int linklocal, char *p_addr6s)
 }
 #endif
 #endif
-
