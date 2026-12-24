@@ -132,6 +132,8 @@ function refresh_netinfo(){
 		qm_set('qm_apn', d.apn ? d.apn : '(未设置)');
 		qm_set('qm_dataif', d.data_if);
 		qm_set('qm_ip4', d.ip4);
+		qm_set('qm_ip6', d.ip6);
+		qm_set('qm_lan6', d.lan6);
 		qm_set('qm_rx', qm_fmt_bytes(d.rx_bytes));
 		qm_set('qm_tx', qm_fmt_bytes(d.tx_bytes));
 		qm_dial_badge(d.dial);
@@ -263,6 +265,12 @@ function qm_monitor(action){
                                             <td><span id="qm_dataif">-</span> <span id="qm_ip4" style="font-family:'Courier New',Courier,mono;">-</span></td>
                                             <td style="color:#777;">流量 收 / 发</td>
                                             <td><span id="qm_rx">-</span> / <span id="qm_tx">-</span></td>
+                                        </tr>
+                                        <tr>
+                                            <td style="color:#777;">IPv6（WAN）</td>
+                                            <td style="font-family:'Courier New',Courier,mono; font-size:12px; word-break:break-all;"><span id="qm_ip6">-</span></td>
+                                            <td style="color:#777;">IPv6（LAN 前缀）</td>
+                                            <td style="font-family:'Courier New',Courier,mono; font-size:12px; word-break:break-all;"><span id="qm_lan6">-</span></td>
                                         </tr>
                                         <tr>
                                             <td style="border-bottom:0 none;" colspan="4">

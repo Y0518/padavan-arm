@@ -269,6 +269,11 @@ cmd_netinfo() {
 	done
 	kv data_if "$ifn"
 	kv ip4 "$ip4"
+	ip6=""
+	[ -n "$ifn" ] && ip6=$(ip -6 addr show dev "$ifn" scope global 2>/dev/null | grep -v deprecated | sed -n 's/.*inet6 \([^ ]*\).*/\1/p' | head -n 1)
+	lan6=$(ip -6 addr show dev br0 scope global 2>/dev/null | sed -n 's/.*inet6 \([^ ]*\).*/\1/p' | head -n 1)
+	kv ip6 "$ip6"
+	kv lan6 "$lan6"
 	if [ -n "$ifn" ]; then
 		kv rx_bytes "$(cat /sys/class/net/$ifn/statistics/rx_bytes 2>/dev/null)"
 		kv tx_bytes "$(cat /sys/class/net/$ifn/statistics/tx_bytes 2>/dev/null)"

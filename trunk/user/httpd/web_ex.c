@@ -1542,6 +1542,10 @@ wanlink_hook(int eid, webs_t wp, int argc, char **argv)
 						wan_bytes_tx = get_ifstats_bytes_tx(wan_ifname);
 					}
 				}
+#if defined (USE_IPV6)
+				if (is_usbnet_interface(wan_ifname) && nvram_get_int("ip6_wan_if") == 0)
+					wan6_ifname = wan_ifname;
+#endif
 				strcpy(wan_desc, "USB Modem (NDIS/RNDIS)");
 			} else {
 				if (strncmp(wan_ifname, "ppp", 3) != 0)
@@ -4152,4 +4156,3 @@ struct ej_handler ej_handlers[] =
 	{ "openvpn_cli_cert_hook", openvpn_cli_cert_hook},
 	{ NULL, NULL }
 };
-
